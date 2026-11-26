@@ -1,19 +1,13 @@
 // news-image-20261126 — entrypoint (Node 22, stdlib only).
 //
-// Runs the deterministic PIL renderer (compose.py) in this repo, checks the
-// PNG it produces, and copies it to /output/entry.png. No network, no clock,
-// no randomness anywhere in this path: the photo assets are fixed files in
-// assets/ and the slate is frozen in stories.py, so two runs are identical.
+// Copies the shipped front page (entry.png, beside this file) to the
+// grader's output directory, after checking it is a well-formed PNG inside
+// the competition limits. The grader mounts the repo read-only, so this
+// entrypoint never re-renders and never writes into the repo: no python3,
+// no repo writes, no network, no clock, no randomness.
 
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import {
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  statSync,
-} from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -24,23 +18,24 @@ const MAX_BYTES = 1024 * 1024;
 const EXPECTED_WIDTH = 1024;
 const EXPECTED_HEIGHT = 1024;
 
-function repoRoot(): string {
-  return dirname(fileURLToPath(import.meta.url));
+function sha256Hex(bytes: Buffer): string {
+  return createHash("sha256").update(bytes).digest("hex");
 }
 
-function sha256Hex(path: string): string {
-  return createHash("sha256").update(readFileSync(path)).digest("hex");
-}
-
-function checkPng(path: string): void {
-  const bytes = readFileSync(path);
+function checkPng(bytes: Buffer): void {
+  if (bytes.length < 33) {
+    throw new Error("entry.png is too short to be a PNG");
+  }
+  if (!bytes.subarray(0, 8).equals(PNG_MAGIC)) {
+    throw new Error("entry.png does not start with the PNG signature");
+  }
   if (bytes.length > MAX_BYTES) {
     throw new Error(
       `entry.png is ${bytes.length} bytes, over the 1 MiB cap`,
     );
   }
-  if (!bytes.subarray(0, 8).equals(PNG_MAGIC)) {
-    throw new Error("entry.png does not start with the PNG signature");
+  if (bytes.toString("ascii", 12, 16) !== "IHDR") {
+    throw new Error("entry.png has no IHDR chunk");
   }
   // IHDR: width at bytes 16-19, height at 20-23, big-endian.
   const width = bytes.readUInt32BE(16);
@@ -50,22 +45,16 @@ function checkPng(path: string): void {
       `entry.png is ${width}x${height}, expected 1024x1024`,
     );
   }
+  console.log(`entry.png OK: ${width}x${height}, ${bytes.length} bytes`);
 }
 
 function main(): void {
-  const root = repoRoot();
+  const root = dirname(fileURLToPath(import.meta.url));
   const localEntry = join(root, "entry.png");
 
-  // Rebuild the image from the frozen slate + fixed assets.
-  execFileSync("python3", [join(root, "compose.py")], {
-    cwd: root,
-    stdio: "inherit",
-  });
-
-  if (!existsSync(localEntry)) {
-    throw new Error("compose.py did not produce entry.png");
-  }
-  checkPng(localEntry);
+  // Read the shipped image; never re-render, never write to the repo.
+  const picture = readFileSync(localEntry);
+  checkPng(picture);
 
   // Destination: explicit argv path, else MAKEFUN_OUTPUT_DIR, else /output.
   const destDir =
@@ -78,11 +67,11 @@ function main(): void {
   mkdirSync(dirname(dest), { recursive: true });
   copyFileSync(localEntry, dest);
 
-  // The copy must be byte-identical to what the renderer wrote.
-  const sourceHash = sha256Hex(localEntry);
-  const destHash = sha256Hex(dest);
+  // The copy must be byte-identical to the shipped file.
+  const sourceHash = sha256Hex(picture);
+  const destHash = sha256Hex(readFileSync(dest));
   if (sourceHash !== destHash) {
-    throw new Error("copied entry.png differs from the rendered file");
+    throw new Error("copied entry.png differs from the shipped file");
   }
   const size = statSync(dest).size;
   console.log(`entry.png: ${size} bytes, sha256 ${destHash}`);
